@@ -34,6 +34,9 @@ def summarize(findings: list[Finding]) -> dict:
         "certificates": sum(f.asset_type == "certificate" for f in findings),
         "expired_certificates": sum(f.asset_type == "certificate" and f.details.get("days_until_expiry", 1) < 0
                                     for f in findings),
+        "cloud_keys": sum(f.scanner == "cloud" and f.asset_type == "related-crypto-material"
+                          and f.algorithm != "scan-error" for f in findings),
+        "cloud_scan_errors": sum(f.algorithm == "scan-error" for f in findings),
         "top_algorithms": Counter(f.algorithm for f in crypto).most_common(15),
     }
 
@@ -111,9 +114,12 @@ def to_cyclonedx(findings: list[Finding], scope: dict) -> str:
         elif kind == "material":
             comp["name"] = f"{f0.details.get('key_type', 'key')}-key:{f0.asset_key}"
             comp["cryptoProperties"] = {"assetType": "related-crypto-material", "relatedCryptoMaterialProperties": {
-                "type": "private-key" if f0.details.get("key_type") == "private" else "public-key",
+                "type": {"private": "private-key", "public": "public-key",
+                         "secret": "secret-key"}.get(f0.details.get("key_type"), "key"),
                 "algorithmRef": f"crypto/algorithm/{f0.algorithm}", **({"size": f0.key_size} if f0.key_size else {}),
-                "secured": {"mechanism": "encrypted"} if f0.details.get("encrypted") else {},
+                "secured": ({"mechanism": f"{f0.details['provider']} {f0.details.get('service')}"}
+                            if f0.details.get("provider") else
+                            {"mechanism": "encrypted"} if f0.details.get("encrypted") else {}),
             }}
         elif kind == "protocol":
             ver = f0.algorithm.replace("TLSv", "").replace("SSLv", "")
@@ -157,7 +163,8 @@ def to_markdown(findings: list[Finding], scope: dict, max_rows: int = 200) -> st
           f"| Certificates | {s['certificates']} (expired: {s['expired_certificates']}) |",
           f"| Quantum-vulnerable public-key uses | {s['quantum_vulnerable_public_key_uses']} |",
           f"| PQ-ready assets | {', '.join(s['pq_ready_assets']) or 'none'} |",
-          f"| Crypto libraries | {', '.join(s['libraries']) or 'none'} |", "",
+          f"| Crypto libraries | {', '.join(s['libraries']) or 'none'} |",
+          f"| Cloud KMS keys | {s['cloud_keys']} (scopes not inventoried: {s['cloud_scan_errors']}) |", "",
           "### By severity", "", "| Severity | Count |", "|---|---|"]
     L += [f"| {k} | {v} |" for k, v in s["by_severity"].items()]
     L += ["", "### Most common algorithms", "", "| Algorithm | Occurrences |", "|---|---|"]
@@ -183,6 +190,18 @@ def to_markdown(findings: list[Finding], scope: dict, max_rows: int = 200) -> st
                      f"{d.get('signature_hash')} | {d.get('not_after', '')[:10]} | {d.get('days_until_expiry')} | "
                      f"`{_md_escape(f.location)}` |")
 
+    keys = [f for f in findings if f.scanner == "cloud" and f.asset_type == "related-crypto-material"]
+    if keys:
+        L += ["", "## Cloud keys", "", "| Provider | Key | Algorithm | Protection | Rotation | Severity |",
+              "|---|---|---|---|---|---|"]
+        for f in sorted(keys, key=lambda f: (-SEVERITY_ORDER.index(f.severity), f.location)):
+            d = f.details
+            name = d.get("key_name") or (d.get("aliases") or [None])[0] or f.location.rsplit("/", 1)[-1]
+            rot = {True: "yes", False: "**no**"}.get(d.get("rotation_enabled"), d.get("rotation_enabled") or "n/a")
+            alg = "not inventoried: " + _md_escape(f.evidence[:80]) if f.algorithm == "scan-error" else f.asset_key
+            L.append(f"| {d.get('provider')} {d.get('service', '')} | `{_md_escape(name)}` | {alg} | "
+                     f"{d.get('protection', '')} | {rot} | {f.severity} |")
+
     L += ["", "## Post-quantum migration notes", "",
           "Every RSA, DH, DSA, ECDSA, ECDH and EdDSA use above is breakable by a cryptographically relevant "
           "quantum computer. Prioritise:",
@@ -203,6 +222,8 @@ def console_summary(findings: list[Finding]) -> str:
              f"  certificates: {s['certificates']} (expired {s['expired_certificates']})",
              f"  quantum-vulnerable public-key uses: {s['quantum_vulnerable_public_key_uses']}",
              f"  PQ-ready assets: {', '.join(s['pq_ready_assets']) or 'none'}"]
+    if s["cloud_keys"] or s["cloud_scan_errors"]:
+        lines.append(f"  cloud KMS keys: {s['cloud_keys']} (scopes not inventoried: {s['cloud_scan_errors']})")
     unreachable = [f.location for f in findings if f.algorithm == "unreachable"]
     if unreachable:
         lines.append(f"  unreachable TLS targets: {', '.join(unreachable)}")

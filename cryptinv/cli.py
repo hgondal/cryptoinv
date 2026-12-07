@@ -31,6 +31,17 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--no-pq-probe", action="store_true", help="Skip hybrid ML-KEM probing.")
     g.add_argument("--openssl", default="openssl", help="openssl binary (>=3.5 needed for PQ probe).")
     g.add_argument("--timeout", type=float, default=5.0)
+    c = p.add_argument_group("cloud key management (read-only API calls)")
+    c.add_argument("--aws", action="store_true", help="Inventory AWS KMS keys, ACM certificates, ELB TLS policies.")
+    c.add_argument("--aws-region", action="append", default=[], help="AWS region (repeatable; default: profile's).")
+    c.add_argument("--aws-all-regions", action="store_true", help="Scan every enabled AWS region.")
+    c.add_argument("--aws-profile", help="AWS named profile.")
+    c.add_argument("--aws-services", default="kms,acm,elbv2", help="Comma list of kms,acm,elbv2.")
+    c.add_argument("--azure-vault", action="append", default=[], metavar="NAME|URL",
+                   help="Azure Key Vault / Managed HSM to inventory (repeatable).")
+    c.add_argument("--gcp-project", action="append", default=[], help="Google Cloud project (repeatable).")
+    c.add_argument("--gcp-location", action="append", default=[],
+                   help="Cloud KMS location (repeatable; default: discover all).")
     o = p.add_argument_group("output")
     o.add_argument("-o", "--out-dir", default=".", help="Directory for report files (default: .)")
     o.add_argument("-f", "--format", default="json,md,cdx,csv",
@@ -50,8 +61,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.tls_file:
         targets += [l.strip() for l in Path(args.tls_file).read_text().splitlines()
                     if l.strip() and not l.lstrip().startswith("#")]
-    if not args.paths and not targets:
-        build_parser().error("give at least one path or --tls target")
+    cloud = args.aws or args.azure_vault or args.gcp_project
+    if not args.paths and not targets and not cloud:
+        build_parser().error("give at least one path, --tls target, or cloud option (--aws/--azure-vault/--gcp-project)")
 
     scanners = {s.strip() for s in args.scanners.split(",") if s.strip()}
     unknown = scanners - set(ALL_FS_SCANNERS)
@@ -78,6 +90,24 @@ def main(argv: list[str] | None = None) -> int:
         log(f"[*] probing {len(targets)} TLS endpoint(s) ...")
         findings += tls.scan(targets, args.timeout, args.enumerate_ciphers, not args.no_pq_probe, args.openssl)
 
+    if cloud:
+        from .scanners.cloud import aws, azure, gcp
+        from .scanners.cloud.common import MissingSDK
+        jobs = []
+        if args.aws:
+            jobs.append(("AWS", lambda: aws.scan(args.aws_region, args.aws_profile, args.aws_all_regions,
+                                                [s.strip() for s in args.aws_services.split(",") if s.strip()])))
+        if args.azure_vault:
+            jobs.append(("Azure Key Vault", lambda: azure.scan(args.azure_vault)))
+        if args.gcp_project:
+            jobs.append(("Google Cloud KMS", lambda: gcp.scan(args.gcp_project, args.gcp_location)))
+        for label, job in jobs:
+            log(f"[*] inventorying {label} ...")
+            try:
+                findings += job()
+            except MissingSDK as e:
+                build_parser().error(str(e))
+
     floor = SEVERITY_ORDER.index(args.min_severity)
     findings = [f for f in findings if SEVERITY_ORDER.index(f.severity or "info") >= floor]
     if args.baseline:
@@ -86,7 +116,9 @@ def main(argv: list[str] | None = None) -> int:
         findings = [f for f in findings if f.id not in known]
         log(f"[*] baseline suppressed {before - len(findings)} known finding(s)")
 
-    scope = {"paths": args.paths, "tls_targets": targets, "scanners": sorted(scanners)}
+    scope = {"paths": args.paths, "tls_targets": targets, "scanners": sorted(scanners) if args.paths else [],
+             "aws_regions": (["all"] if args.aws_all_regions else args.aws_region or ["default"]) if args.aws else [],
+             "azure_vaults": args.azure_vault, "gcp_projects": args.gcp_project}
     formats = [] if args.format == "none" else [x.strip() for x in args.format.split(",") if x.strip()]
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
