@@ -254,3 +254,9 @@ def test_cipher_suite_openssl_shorthand():
     assert a.status == "acceptable" and a.quantum_safe is False
     _, comps = assess_cipher_suite("ECDHE-ECDSA-AES256-SHA384")
     assert "AES-256-CBC" in comps and "RSA-KEX" not in comps
+
+
+def test_java_default_ecb():
+    fs = source.scan_text("A.java", 'Cipher c = Cipher.getInstance("AES");\nCipher d = Cipher.getInstance("AES/GCM/NoPadding");')
+    assert [f for f in fs if f.algorithm == "ECB" and f.line == 1 and f.severity == "high"]
+    assert not [f for f in fs if f.algorithm == "ECB" and f.line == 2]

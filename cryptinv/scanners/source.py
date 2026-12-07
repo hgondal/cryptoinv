@@ -90,6 +90,8 @@ ALGO_RULES: list[Rule] = [
     _r(B + r"blowfish", "BLOWFISH"),
     _r(B + r"IDEA" + E, "IDEA", "low", 0),
     _r(B + r"cast5" + E, "CAST5"),
+    # Java: Cipher.getInstance("AES") / ("DES") with no mode silently means ECB
+    _r(r"""getInstance\(\s*["'](?:AES|DES|DESede)["']\s*\)""", "ECB", "high", 0),
     _r(B + r"aes(?:[-_]?(128|192|256))?(?:[-_/](ecb|cbc|ctr|gcm|ccm|ofb|cfb|siv|xts|ocb))?" + r"(?![A-Za-z])", _aes),
     _r(r"MODE_ECB|modes\.ECB\b|\bECB\(", "ECB"),
     _r(B + r"x?chacha20[-_]?poly1305", "CHACHA20-POLY1305"),

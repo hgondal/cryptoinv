@@ -8,6 +8,10 @@
   DSA, ECC and EdDSA all do). This is what you need to plan migrations under
   NIST IR 8547 (deprecate by 2030, disallow by 2035) and NSA CNSA 2.0.
 
+> 📘 **[Visual guide](docs/README.md)**: diagrams of how it works, the [virtual test lab](docs/test-lab.md),
+> an [issue catalog](docs/issue-catalog.md) (issue → detection → fix → impact if exploited → attacker
+> tools) and step-by-step [attack flows](docs/attack-flows.md).
+
 ## What it scans
 
 | Scanner | Finds |
